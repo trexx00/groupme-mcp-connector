@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "groupme-mcp-connector"
+version = "0.1.0"
+description = "Custom connector for agent integration with GroupMe"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "LicenseRef-Proprietary"
+dependencies = [
+    "mcp>=2.3,<3",
+    "httpx>=0.28",
+    "pydantic>=2.11",
+    "python-dotenv>=1.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9",
+    "respx>=0.23",
+]
+
+[project.scripts]
+groupme-mcp = "groupme_mcp.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/groupme_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
