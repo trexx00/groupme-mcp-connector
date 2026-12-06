@@ -31,13 +31,26 @@ async def test_codes_are_unique():
 async def test_send_slots_are_capped_even_when_claimed_at_once():
     store = MemoryPendingStore()
     results = await asyncio.gather(*(store.reserve_send(3) for _ in range(5)))
-    assert sum(results) == 3
+    assert sum(r is not None for r in results) == 3
     assert await store.sent_today() == 3
 
 
 async def test_a_failed_send_gives_its_slot_back():
     store = MemoryPendingStore()
+    day = await store.reserve_send(1)
+    assert day
+    assert await store.reserve_send(1) is None
+    await store.release_send(day)
     assert await store.reserve_send(1)
-    assert not await store.reserve_send(1)
-    await store.release_send()
-    assert await store.reserve_send(1)
+
+
+async def test_a_failure_from_yesterday_cannot_free_a_slot_today(monkeypatch):
+    import groupme_mcp.pending as pending
+
+    monkeypatch.setattr(pending, "_today", lambda: "2026-12-05")
+    store = MemoryPendingStore()
+    old_day = await store.reserve_send(1)
+    monkeypatch.setattr(pending, "_today", lambda: "2026-12-06")
+    assert await store.reserve_send(1) == "2026-12-06"  # new day, new slot
+    await store.release_send(old_day)  # the old send failed after midnight
+    assert await store.reserve_send(1) is None

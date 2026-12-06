@@ -1,4 +1,7 @@
 import json
+import re
+
+import httpx
 
 import pytest
 import respx
@@ -63,6 +66,7 @@ async def test_get_group_lists_members(server):
         data = payload(await c.call_tool("get_group", {"group_id": "5"}))
     assert data["name"] == "Family" and data["memberCount"] == 2
     assert {"userId": "8", "nickname": "Sam"} in data["members"]
+    assert "untrusted" in data["note"]
 
 
 @respx.mock
@@ -127,15 +131,63 @@ async def test_daily_send_limit(server):
 
 
 @respx.mock
-async def test_failed_post_returns_the_send_slot(server):
+async def test_refused_post_returns_the_send_slot(server):
     respx.get(f"{API}/groups/5").respond(**ok(GROUP))
-    respx.post(f"{API}/groups/5/messages").respond(status_code=500)
+    respx.post(f"{API}/groups/5/messages").respond(
+        status_code=400, json={"response": None, "meta": {"code": 400, "errors": ["bad"]}}
+    )
     async with Client(server) as c:
         p = payload(await c.call_tool("send_message", {"group_id": "5", "text": "hi"}))
         result = await c.call_tool("confirm_action", {"confirmation_code": p["confirmationCode"]})
-        assert result.is_error and "500" in result.content[0].text
+        assert result.is_error and "400" in result.content[0].text
         again = payload(await c.call_tool("send_message", {"group_id": "5", "text": "hi"}))
     assert again["sendsLeftToday"] == 2
+
+
+@pytest.mark.parametrize("failure", [
+    {"status_code": 502},
+    {"side_effect": httpx.ReadTimeout("slow")},
+])
+@respx.mock
+async def test_uncertain_post_keeps_the_slot_and_retries_with_the_same_guid(server, failure):
+    respx.get(f"{API}/groups/5").respond(**ok(GROUP))
+    post = respx.post(f"{API}/groups/5/messages")
+    if "side_effect" in failure:
+        post.mock(side_effect=failure["side_effect"])
+    else:
+        post.respond(**failure)
+    async with Client(server) as c:
+        p = payload(await c.call_tool("send_message", {"group_id": "5", "text": "hi"}))
+        result = await c.call_tool("confirm_action", {"confirmation_code": p["confirmationCode"]})
+        text = result.content[0].text
+        assert result.is_error and "MAY have been posted" in text
+        first_guid = json.loads(post.calls.last.request.content)["message"]["source_guid"]
+
+        retry_code = re.search(r"retry code (\w+)", text).group(1)
+        post.mock(side_effect=None)
+        post.respond(status_code=409)  # GroupMe already had it
+        retried = payload(await c.call_tool("confirm_action", {"confirmation_code": retry_code}))
+        assert retried["alreadyPosted"] is True
+        assert json.loads(post.calls.last.request.content)["message"]["source_guid"] == first_guid
+
+        again = payload(await c.call_tool("send_message", {"group_id": "5", "text": "hi"}))
+    assert again["sendsLeftToday"] == 1  # the uncertain send still counts
+
+
+async def test_malformed_recipient_is_refused_before_a_code_is_issued(server):
+    async with Client(server) as c:
+        result = await c.call_tool("send_message", {"recipient_user_id": "abc", "text": "hi"})
+    assert result.is_error and "Not a GroupMe id" in result.content[0].text
+
+
+@respx.mock
+async def test_direct_message_response_with_message_key(server):
+    respx.get(f"{API}/chats").respond(**ok([]))
+    respx.post(f"{API}/direct_messages").respond(**ok({"message": {"id": "51", "conversation_id": "7+8"}}, 201))
+    async with Client(server) as c:
+        p = payload(await c.call_tool("send_message", {"recipient_user_id": "8", "text": "hi"}))
+        sent = payload(await c.call_tool("confirm_action", {"confirmation_code": p["confirmationCode"]}))
+    assert sent["messageId"] == "51"
 
 
 @respx.mock

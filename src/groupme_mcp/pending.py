@@ -31,6 +31,8 @@ class PendingSend:
     #: Sent with the message so GroupMe ignores an accidental repeat.
     source_guid: str
     preview: dict[str, Any] = field(default_factory=dict)
+    #: Set on a retry after an uncertain send: the daily slot it already holds.
+    slot_day: str | None = None
 
 
 class PendingStore(Protocol):
@@ -42,12 +44,14 @@ class PendingStore(Protocol):
 
     async def sent_today(self) -> int: ...
 
-    async def reserve_send(self, limit: int) -> bool:
-        """Claims one of today's send slots. Returns False when the limit is reached."""
+    async def reserve_send(self, limit: int) -> str | None:
+        """Claims one of today's send slots. Returns the UTC day the slot belongs to,
+        or None when the limit is reached."""
         ...
 
-    async def release_send(self) -> None:
-        """Gives a slot back when the send failed."""
+    async def release_send(self, day: str) -> None:
+        """Gives a slot back when the send definitely failed. Only that day's count
+        changes, so a failure just after midnight can't free a slot in the new day."""
         ...
 
 
@@ -76,16 +80,16 @@ class MemoryPendingStore:
         self._roll_day()
         return self._count
 
-    async def reserve_send(self, limit: int) -> bool:
+    async def reserve_send(self, limit: int) -> str | None:
         # No await between the check and the increment, so this can't interleave.
         self._roll_day()
         if self._count >= limit:
-            return False
+            return None
         self._count += 1
-        return True
+        return self._day
 
-    async def release_send(self) -> None:
-        if self._day == _today() and self._count > 0:
+    async def release_send(self, day: str) -> None:
+        if self._day == day and self._count > 0:
             self._count -= 1
 
     def _roll_day(self) -> None:

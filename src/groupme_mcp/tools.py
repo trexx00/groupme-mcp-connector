@@ -132,7 +132,7 @@ def register_read_tools(server: MCPServer, client: ClientFactory) -> None:
 
     @server.tool(
         title="Get a group",
-        description="One group's details, including its members (name and user id).",
+        description="One group's details, including its members (name and user id). " + UNTRUSTED_NOTE,
         annotations=READ_ONLY,
     )
     async def get_group(group_id: GroupId) -> dict[str, Any]:
@@ -142,6 +142,7 @@ def register_read_tools(server: MCPServer, client: ClientFactory) -> None:
         except GroupMeError as exc:
             raise ToolError(str(exc)) from None
         return {
+            "note": UNTRUSTED_NOTE,
             **group_summary(g),
             "members": [
                 {"userId": m.get("user_id"), "nickname": m.get("nickname")} for m in g.get("members") or []
